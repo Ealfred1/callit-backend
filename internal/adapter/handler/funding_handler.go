@@ -37,6 +37,9 @@ func (h *FundingHandler) CreateCheckout(c echo.Context) error {
 func (h *FundingHandler) GetCheckoutStatus(c echo.Context) error {
 	ref := c.Param("reference")
 	if ref == "" {
+		ref = c.QueryParam("reference")
+	}
+	if ref == "" {
 		return respond.Err(c, http.StatusBadRequest, "INVALID_REFERENCE", "reference is required", nil)
 	}
 

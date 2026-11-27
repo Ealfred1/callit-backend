@@ -19,6 +19,7 @@ import (
 	"github.com/eric/callit-backend/internal/adapter/panta"
 	"github.com/eric/callit-backend/internal/adapter/repository"
 	"github.com/eric/callit-backend/internal/adapter/solanapay"
+	"github.com/eric/callit-backend/internal/adapter/stellar"
 	"github.com/eric/callit-backend/internal/config"
 	"github.com/eric/callit-backend/internal/core/ports"
 	"github.com/eric/callit-backend/internal/service"
@@ -149,6 +150,9 @@ func main() {
 	truthSynthesisH := handler.NewTruthSynthesisHandler(truthSynthesisSvc)
 	walletBalanceH := handler.NewWalletBalanceHandler()
 
+	stellarClient := stellar.NewClient(stellar.DefaultTestnetConfig())
+	stellarH := handler.NewStellarHandler(stellarClient)
+
 	// ── Static + docs + health ───────────────────────────────────────────
 	e.Static("/static", cfg.StaticDir)
 	e.File("/docs/openapi.yaml", "docs/openapi.yaml")
@@ -196,6 +200,11 @@ func main() {
 	v1.GET("/near/deposit/status", nearIntentsH.Status)
 	v1.GET("/markets/:id/truth-consensus", truthSynthesisH.GetMarketTruthConsensus)
 
+	// Stellar Soroban (Stellar Buildathon)
+	v1.GET("/stellar/config", stellarH.Config)
+	v1.GET("/stellar/health", stellarH.Health)
+	v1.POST("/stellar/faucet", stellarH.Faucet)
+
 	// Protected
 	protected := v1.Group("")
 	protected.Use(authmw.JWTMiddleware(cfg.JWTSecret))
@@ -226,6 +235,7 @@ func main() {
 
 	protected.POST("/funding/checkout", fundingH.CreateCheckout)
 	protected.GET("/funding/checkout/:reference", fundingH.GetCheckoutStatus)
+	protected.GET("/funding/status", fundingH.GetCheckoutStatus)
 	protected.POST("/near/deposit/quote", nearIntentsH.Quote)
 
 	// ── Start + graceful shutdown ────────────────────────────────────────

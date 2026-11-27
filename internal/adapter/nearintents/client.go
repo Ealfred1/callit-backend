@@ -134,7 +134,7 @@ func (c *realClient) CreateQuote(ctx context.Context, req domain.NearIntentQuote
 	amountBaseUnits := req.Amount
 	if req.AmountFormatted != "" {
 		amountBaseUnits = parseAmountToBaseUnits(req.AmountFormatted, getAssetDecimals(originAsset))
-	} else if strings.Contains(req.Amount, ".") {
+	} else if req.Amount != "" {
 		amountBaseUnits = parseAmountToBaseUnits(req.Amount, getAssetDecimals(originAsset))
 	}
 
