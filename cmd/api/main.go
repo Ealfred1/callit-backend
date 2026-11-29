@@ -153,6 +153,23 @@ func main() {
 	stellarClient := stellar.NewClient(stellar.DefaultTestnetConfig())
 	stellarH := handler.NewStellarHandler(stellarClient)
 
+	// Live showcase arena: real testnet wallets and sponsored bets.
+	arenaH := handler.NewStellarArenaHandler(nil, nil)
+	if as, ss := os.Getenv("STELLAR_ADMIN_SECRET"), os.Getenv("STELLAR_SPONSOR_SECRET"); as != "" && ss != "" {
+		market := os.Getenv("STELLAR_ARENA_MARKET")
+		if market == "" {
+			market = "lagos_showcase"
+		}
+		if arena, err := stellar.NewArena(stellar.DefaultTestnetConfig(), as, ss, market); err != nil {
+			logger.Error("Stellar arena: off, bad keys", "err", err)
+		} else {
+			arenaH = handler.NewStellarArenaHandler(arena, repository.NewArenaRepository(dbPool))
+			logger.Info("Stellar arena: on", "market", market, "sponsor", arena.SponsorAddress())
+		}
+	} else {
+		logger.Warn("Stellar arena: off, set STELLAR_ADMIN_SECRET and STELLAR_SPONSOR_SECRET")
+	}
+
 	// ── Static + docs + health ───────────────────────────────────────────
 	e.Static("/static", cfg.StaticDir)
 	e.File("/docs/openapi.yaml", "docs/openapi.yaml")
@@ -204,6 +221,11 @@ func main() {
 	v1.GET("/stellar/config", stellarH.Config)
 	v1.GET("/stellar/health", stellarH.Health)
 	v1.POST("/stellar/faucet", stellarH.Faucet)
+	v1.POST("/stellar/arena/join", arenaH.Join)
+	v1.GET("/stellar/arena/me", arenaH.Me)
+	v1.POST("/stellar/arena/bet", arenaH.Bet)
+	v1.POST("/stellar/arena/topup", arenaH.TopUp)
+	v1.GET("/stellar/arena/state", arenaH.State)
 
 	// Protected
 	protected := v1.Group("")
