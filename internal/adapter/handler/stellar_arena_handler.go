@@ -32,6 +32,9 @@ type StellarArenaHandler struct {
 	stateMu  sync.Mutex
 	stateAt  time.Time
 	stateVal map[string]any
+
+	marketMu sync.RWMutex
+	active   string // market the arena is currently showing
 }
 
 func NewStellarArenaHandler(arena *stellar.Arena, repo *repository.ArenaRepository) *StellarArenaHandler {
@@ -131,7 +134,14 @@ func (h *StellarArenaHandler) Me(c echo.Context) error {
 	if err != nil {
 		return respond.Err(c, http.StatusBadGateway, "STELLAR_ERROR", err.Error(), nil)
 	}
-	return respond.OK(c, map[string]any{"address": w.Address, "nickname": w.Nickname, "usdc": bal})
+	out := map[string]any{"address": w.Address, "nickname": w.Nickname, "usdc": bal, "marketId": h.market(c)}
+	if pos, err := h.arena.GetPosition(c.Request().Context(), h.market(c), w.Address); err == nil {
+		out["position"] = pos
+		if m, err := h.arena.GetMarketByID(c.Request().Context(), h.market(c)); err == nil && m.Status == 1 && !pos.Claimed {
+			out["claimable"] = (m.WinningYes && pos.YesUSDC > 0) || (!m.WinningYes && pos.NoUSDC > 0)
+		}
+	}
+	return respond.OK(c, out)
 }
 
 // Bet places a real YES/NO bet on the showcase market.
@@ -158,6 +168,9 @@ func (h *StellarArenaHandler) Bet(c echo.Context) error {
 	if err != nil || w == nil {
 		return respond.Err(c, http.StatusNotFound, "NO_WALLET", "join the arena first", nil)
 	}
+	if w.Secret == "" {
+		return respond.Err(c, http.StatusBadRequest, "PASSKEY_WALLET", "sign this bet with your passkey", nil)
+	}
 	mu := h.lock(w.Address)
 	if !mu.TryLock() {
 		return respond.Err(c, http.StatusConflict, "BUSY", "your last bet is still confirming", nil)
@@ -170,7 +183,7 @@ func (h *StellarArenaHandler) Bet(c echo.Context) error {
 	if err == nil && bal+1e-9 < req.Amount {
 		return respond.Err(c, http.StatusBadRequest, "LOW_BALANCE", fmt.Sprintf("you have %.2f USDC; top up first", bal), nil)
 	}
-	hash, err := h.arena.Bet(ctx, &stellar.Wallet{Public: w.Address, Secret: w.Secret}, side == "yes", req.Amount)
+	hash, err := h.arena.BetOn(ctx, &stellar.Wallet{Public: w.Address, Secret: w.Secret}, h.market(c), side == "yes", req.Amount)
 	if err != nil {
 		return respond.Err(c, http.StatusBadGateway, "STELLAR_ERROR", "bet did not go through: "+err.Error(), nil)
 	}
@@ -203,7 +216,12 @@ func (h *StellarArenaHandler) TopUp(c echo.Context) error {
 	defer mu.Unlock()
 	ctx, cancel := context.WithTimeout(c.Request().Context(), 60*time.Second)
 	defer cancel()
-	hash, err := h.arena.TopUp(ctx, &stellar.Wallet{Public: w.Address, Secret: w.Secret}, "10")
+	var hash string
+	if w.Secret == "" { // passkey smart wallet: mint straight to the contract
+		hash, err = h.arena.MintTo(ctx, w.Address, 10)
+	} else {
+		hash, err = h.arena.TopUp(ctx, &stellar.Wallet{Public: w.Address, Secret: w.Secret}, "10")
+	}
 	if err != nil {
 		return respond.Err(c, http.StatusBadGateway, "STELLAR_ERROR", err.Error(), nil)
 	}
@@ -224,16 +242,17 @@ func (h *StellarArenaHandler) State(c echo.Context) error {
 	if !h.ready(c) {
 		return nil
 	}
+	marketID := h.market(c)
 	h.stateMu.Lock()
 	defer h.stateMu.Unlock()
-	if h.stateVal != nil && time.Since(h.stateAt) < 2*time.Second {
+	if h.stateVal != nil && h.stateVal["marketId"] == marketID && time.Since(h.stateAt) < 2*time.Second {
 		return respond.OK(c, h.stateVal)
 	}
 	ctx, cancel := context.WithTimeout(c.Request().Context(), 15*time.Second)
 	defer cancel()
-	m, err := h.arena.GetMarket(ctx)
+	m, err := h.arena.GetMarketByID(ctx, marketID)
 	if err != nil {
-		if h.stateVal != nil {
+		if h.stateVal != nil && h.stateVal["marketId"] == marketID {
 			return respond.OK(c, h.stateVal)
 		}
 		return respond.Err(c, http.StatusBadGateway, "STELLAR_ERROR", err.Error(), nil)
@@ -255,11 +274,20 @@ func (h *StellarArenaHandler) State(c echo.Context) error {
 	}
 	cfg := h.arena
 	h.stateVal = map[string]any{
-		"marketId": cfg.MarketID, "question": m.Question,
+		"marketId": marketID, "question": m.Question,
+		"status": map[uint32]string{0: "open", 1: "resolved", 2: "cancelled"}[m.Status], "winningYes": m.WinningYes, "endTime": m.EndTime,
 		"yesUsdc": m.YesUSDC, "noUsdc": m.NoUSDC, "totalUsdc": total, "yesPct": yesPct,
 		"players": players, "bets": bets, "recent": feed,
 		"sponsor": cfg.SponsorAddress(), "network": "testnet",
 		"updatedAt": time.Now().UTC(),
+	}
+	if m.Status == 1 {
+		if res, err := h.repo.Resolution(ctx, marketID); err == nil && res != nil {
+			h.stateVal["resolution"] = map[string]any{
+				"digest": res.DigestHex, "txUrl": explorerTx + res.TxHash,
+				"evidenceUrl": "https://callit.my/v1/stellar/arena/evidence?market=" + marketID,
+			}
+		}
 	}
 	h.stateAt = time.Now()
 	return respond.OK(c, h.stateVal)

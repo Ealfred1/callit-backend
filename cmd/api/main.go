@@ -226,6 +226,14 @@ func main() {
 	v1.POST("/stellar/arena/bet", arenaH.Bet)
 	v1.POST("/stellar/arena/topup", arenaH.TopUp)
 	v1.GET("/stellar/arena/state", arenaH.State)
+	v1.POST("/stellar/arena/claim", arenaH.Claim)
+	v1.GET("/stellar/arena/evidence", arenaH.Evidence)
+	v1.POST("/stellar/arena/admin/resolve", arenaH.AdminResolve)
+	v1.POST("/stellar/arena/admin/market", arenaH.AdminMarket)
+	v1.POST("/stellar/arena/passkey/register", arenaH.PasskeyRegister)
+	v1.POST("/stellar/arena/passkey/login", arenaH.PasskeyLogin)
+	v1.POST("/stellar/arena/passkey/prepare", arenaH.PasskeyPrepare)
+	v1.POST("/stellar/arena/passkey/submit", arenaH.PasskeySubmit)
 
 	// Protected
 	protected := v1.Group("")

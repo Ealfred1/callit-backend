@@ -76,3 +76,62 @@ func (r *ArenaRepository) Counts(ctx context.Context) (players, bets int, err er
 	err = r.db.QueryRow(ctx, `SELECT (SELECT count(*) FROM stellar_arena_wallets), (SELECT count(*) FROM stellar_arena_bets)`).Scan(&players, &bets)
 	return
 }
+
+// ArenaResolution is the evidence behind a resolved market.
+type ArenaResolution struct {
+	MarketID   string    `json:"marketId"`
+	OutcomeYes bool      `json:"outcomeYes"`
+	DigestHex  string    `json:"digest"`
+	Report     string    `json:"-"`
+	TxHash     string    `json:"txHash"`
+	CreatedAt  time.Time `json:"createdAt"`
+}
+
+func (r *ArenaRepository) SaveResolution(ctx context.Context, res ArenaResolution) error {
+	_, err := r.db.Exec(ctx, `INSERT INTO stellar_arena_resolutions (market_id,outcome_yes,digest_hex,report,tx_hash) VALUES ($1,$2,$3,$4,$5)
+		ON CONFLICT (market_id) DO UPDATE SET outcome_yes=EXCLUDED.outcome_yes, digest_hex=EXCLUDED.digest_hex, report=EXCLUDED.report, tx_hash=EXCLUDED.tx_hash`,
+		res.MarketID, res.OutcomeYes, res.DigestHex, res.Report, res.TxHash)
+	return err
+}
+
+func (r *ArenaRepository) Resolution(ctx context.Context, marketID string) (*ArenaResolution, error) {
+	res := &ArenaResolution{}
+	err := r.db.QueryRow(ctx, `SELECT market_id,outcome_yes,digest_hex,report,tx_hash,created_at FROM stellar_arena_resolutions WHERE market_id=$1`, marketID).
+		Scan(&res.MarketID, &res.OutcomeYes, &res.DigestHex, &res.Report, &res.TxHash, &res.CreatedAt)
+	if err == pgx.ErrNoRows {
+		return nil, nil
+	}
+	return res, err
+}
+
+func (r *ArenaRepository) Setting(ctx context.Context, key string) (string, error) {
+	var v string
+	err := r.db.QueryRow(ctx, `SELECT value FROM stellar_arena_settings WHERE key=$1`, key).Scan(&v)
+	if err == pgx.ErrNoRows {
+		return "", nil
+	}
+	return v, err
+}
+
+func (r *ArenaRepository) SetSetting(ctx context.Context, key, value string) error {
+	_, err := r.db.Exec(ctx, `INSERT INTO stellar_arena_settings (key,value) VALUES ($1,$2) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value`, key, value)
+	return err
+}
+
+// SavePasskeyWallet stores a passkey smart wallet (no secret).
+func (r *ArenaRepository) SavePasskeyWallet(ctx context.Context, w ArenaWallet, credentialID, publicKeyHex, ip string) error {
+	_, err := r.db.Exec(ctx, `INSERT INTO stellar_arena_wallets (token,address,secret,nickname,funding_tx,ip,credential_id,public_key) VALUES ($1,$2,'',$3,$4,$5,$6,$7)`,
+		w.Token, w.Address, w.Nickname, w.FundingTx, ip, credentialID, publicKeyHex)
+	return err
+}
+
+// WalletByCredential finds the wallet for a passkey credential id.
+func (r *ArenaRepository) WalletByCredential(ctx context.Context, credentialID string) (*ArenaWallet, error) {
+	w := &ArenaWallet{}
+	err := r.db.QueryRow(ctx, `SELECT token,address,secret,nickname,funding_tx FROM stellar_arena_wallets WHERE credential_id=$1`, credentialID).
+		Scan(&w.Token, &w.Address, &w.Secret, &w.Nickname, &w.FundingTx)
+	if err == pgx.ErrNoRows {
+		return nil, nil
+	}
+	return w, err
+}

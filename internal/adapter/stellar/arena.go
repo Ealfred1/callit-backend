@@ -83,7 +83,16 @@ func contractAddress(id string) (xdr.ScAddress, error) {
 	return xdr.ScAddress{Type: xdr.ScAddressTypeScAddressTypeContract, ContractId: &cid}, nil
 }
 
+// accountScVal turns a G... account or a C... contract (e.g. a passkey
+// smart account) into an address value.
 func accountScVal(pub string) (xdr.ScVal, error) {
+	if strings.HasPrefix(pub, "C") {
+		addr, err := contractAddress(pub)
+		if err != nil {
+			return xdr.ScVal{}, err
+		}
+		return xdr.ScVal{Type: xdr.ScValTypeScvAddress, Address: &addr}, nil
+	}
 	acc, err := xdr.AddressToAccountId(pub)
 	if err != nil {
 		return xdr.ScVal{}, err
@@ -192,6 +201,11 @@ func (a *Arena) TopUp(ctx context.Context, w *Wallet, usdc string) (string, erro
 
 // Bet buys YES or NO in the showcase market with the visitor's own key.
 func (a *Arena) Bet(ctx context.Context, w *Wallet, yes bool, usdc float64) (string, error) {
+	return a.BetOn(ctx, w, a.MarketID, yes, usdc)
+}
+
+// BetOn buys YES or NO in any market.
+func (a *Arena) BetOn(ctx context.Context, w *Wallet, marketID string, yes bool, usdc float64) (string, error) {
 	kp, err := keypair.ParseFull(w.Secret)
 	if err != nil {
 		return "", err
@@ -201,7 +215,7 @@ func (a *Arena) Bet(ctx context.Context, w *Wallet, yes bool, usdc float64) (str
 		return "", err
 	}
 	outcome := yes
-	args := []xdr.ScVal{buyer, symbolScVal(a.MarketID), {Type: xdr.ScValTypeScvBool, B: &outcome}, i128ScVal(ToUnits(usdc))}
+	args := []xdr.ScVal{buyer, symbolScVal(marketID), {Type: xdr.ScValTypeScvBool, B: &outcome}, i128ScVal(ToUnits(usdc))}
 	inner, err := a.invoke(ctx, kp, a.contract, "buy_position", args)
 	if err != nil {
 		return "", err
@@ -349,16 +363,22 @@ func (a *Arena) friendbot(ctx context.Context, pub string) error {
 
 // Market is the on-chain state of the showcase market.
 type Market struct {
-	Question string  `json:"question"`
-	YesUSDC  float64 `json:"yesUsdc"`
-	NoUSDC   float64 `json:"noUsdc"`
-	Status   uint32  `json:"status"`
-	EndTime  uint64  `json:"endTime"`
+	Question   string  `json:"question"`
+	YesUSDC    float64 `json:"yesUsdc"`
+	NoUSDC     float64 `json:"noUsdc"`
+	Status     uint32  `json:"status"` // 0 active, 1 resolved, 2 cancelled
+	EndTime    uint64  `json:"endTime"`
+	WinningYes bool    `json:"winningYes"`
 }
 
 // GetMarket reads the market straight from the contract (simulation only).
 func (a *Arena) GetMarket(ctx context.Context) (*Market, error) {
-	v, err := a.read(ctx, a.contract, "get_market", []xdr.ScVal{symbolScVal(a.MarketID)})
+	return a.GetMarketByID(ctx, a.MarketID)
+}
+
+// GetMarketByID reads any market from the contract.
+func (a *Arena) GetMarketByID(ctx context.Context, marketID string) (*Market, error) {
+	v, err := a.read(ctx, a.contract, "get_market", []xdr.ScVal{symbolScVal(marketID)})
 	if err != nil {
 		return nil, err
 	}
@@ -386,6 +406,10 @@ func (a *Arena) GetMarket(ctx context.Context) (*Market, error) {
 		case "status":
 			if e.Val.U32 != nil {
 				m.Status = uint32(*e.Val.U32)
+			}
+		case "winning_outcome":
+			if e.Val.B != nil {
+				m.WinningYes = *e.Val.B
 			}
 		}
 	}
@@ -446,4 +470,97 @@ func (a *Arena) read(ctx context.Context, contract xdr.ScAddress, fn string, arg
 		return xdr.ScVal{}, err
 	}
 	return v, nil
+}
+
+// AdminAddress is the market admin, allowed to create and resolve markets.
+func (a *Arena) AdminAddress() string { return a.admin.Address() }
+
+// CreateMarket opens a new market, signed by the admin.
+func (a *Arena) CreateMarket(ctx context.Context, marketID, question string, endTime uint64, feeBps uint32) (string, error) {
+	creator, err := accountScVal(a.admin.Address())
+	if err != nil {
+		return "", err
+	}
+	q := xdr.ScString(question)
+	end := xdr.Uint64(endTime)
+	fee := xdr.Uint32(feeBps)
+	args := []xdr.ScVal{creator, symbolScVal(marketID), {Type: xdr.ScValTypeScvString, Str: &q}, {Type: xdr.ScValTypeScvU64, U64: &end}, {Type: xdr.ScValTypeScvU32, U32: &fee}}
+	tx, err := a.invoke(ctx, a.admin, a.contract, "create_market", args)
+	if err != nil {
+		return "", err
+	}
+	return a.sponsorAndSend(ctx, tx, tx.BaseFee())
+}
+
+// Resolve settles a market and stores the evidence digest on chain.
+func (a *Arena) Resolve(ctx context.Context, marketID string, yes bool, digest [32]byte, evidenceURI string) (string, error) {
+	caller, err := accountScVal(a.admin.Address())
+	if err != nil {
+		return "", err
+	}
+	outcome := yes
+	d := xdr.ScBytes(digest[:])
+	uri := xdr.ScString(evidenceURI)
+	args := []xdr.ScVal{caller, symbolScVal(marketID), {Type: xdr.ScValTypeScvBool, B: &outcome}, {Type: xdr.ScValTypeScvBytes, Bytes: &d}, {Type: xdr.ScValTypeScvString, Str: &uri}}
+	tx, err := a.invoke(ctx, a.admin, a.contract, "resolve_market", args)
+	if err != nil {
+		return "", err
+	}
+	return a.sponsorAndSend(ctx, tx, tx.BaseFee())
+}
+
+// Claim pays out a winning position to the visitor's wallet.
+func (a *Arena) Claim(ctx context.Context, w *Wallet, marketID string) (string, error) {
+	kp, err := keypair.ParseFull(w.Secret)
+	if err != nil {
+		return "", err
+	}
+	user, err := accountScVal(kp.Address())
+	if err != nil {
+		return "", err
+	}
+	tx, err := a.invoke(ctx, kp, a.contract, "claim", []xdr.ScVal{user, symbolScVal(marketID)})
+	if err != nil {
+		return "", err
+	}
+	return a.sponsorAndSend(ctx, tx, tx.BaseFee())
+}
+
+// Position is what one wallet holds in one market.
+type Position struct {
+	YesUSDC float64 `json:"yesUsdc"`
+	NoUSDC  float64 `json:"noUsdc"`
+	Claimed bool    `json:"claimed"`
+}
+
+// GetPosition reads a wallet's position from the contract.
+func (a *Arena) GetPosition(ctx context.Context, marketID, pub string) (*Position, error) {
+	who, err := accountScVal(pub)
+	if err != nil {
+		return nil, err
+	}
+	v, err := a.read(ctx, a.contract, "get_position", []xdr.ScVal{symbolScVal(marketID), who})
+	if err != nil {
+		return nil, err
+	}
+	p := &Position{}
+	if v.Map == nil || *v.Map == nil {
+		return p, nil
+	}
+	for _, e := range **v.Map {
+		if e.Key.Sym == nil {
+			continue
+		}
+		switch string(*e.Key.Sym) {
+		case "yes_amount":
+			p.YesUSDC = FromUnits(i128ToInt64(e.Val))
+		case "no_amount":
+			p.NoUSDC = FromUnits(i128ToInt64(e.Val))
+		case "claimed":
+			if e.Val.B != nil {
+				p.Claimed = *e.Val.B
+			}
+		}
+	}
+	return p, nil
 }
