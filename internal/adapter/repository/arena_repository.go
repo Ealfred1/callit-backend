@@ -15,6 +15,7 @@ type ArenaWallet struct {
 
 // ArenaBet is one bet placed in the live arena.
 type ArenaBet struct {
+	MarketID  string    `json:"-"`
 	Address   string    `json:"address"`
 	Nickname  string    `json:"nickname"`
 	Yes       bool      `json:"yes"`
@@ -50,13 +51,13 @@ func (r *ArenaRepository) RecentJoinsFromIP(ctx context.Context, ip string, sinc
 }
 
 func (r *ArenaRepository) SaveBet(ctx context.Context, b ArenaBet) error {
-	_, err := r.db.Exec(ctx, `INSERT INTO stellar_arena_bets (address,nickname,yes,usdc,tx_hash) VALUES ($1,$2,$3,$4,$5)`,
-		b.Address, b.Nickname, b.Yes, b.USDC, b.TxHash)
+	_, err := r.db.Exec(ctx, `INSERT INTO stellar_arena_bets (address,nickname,yes,usdc,tx_hash,market_id) VALUES ($1,$2,$3,$4,$5,$6)`,
+		b.Address, b.Nickname, b.Yes, b.USDC, b.TxHash, b.MarketID)
 	return err
 }
 
-func (r *ArenaRepository) RecentBets(ctx context.Context, limit int) ([]ArenaBet, error) {
-	rows, err := r.db.Query(ctx, `SELECT address,nickname,yes,usdc::float8,tx_hash,created_at FROM stellar_arena_bets ORDER BY created_at DESC LIMIT $1`, limit)
+func (r *ArenaRepository) RecentBets(ctx context.Context, marketID string, limit int) ([]ArenaBet, error) {
+	rows, err := r.db.Query(ctx, `SELECT address,nickname,yes,usdc::float8,tx_hash,created_at FROM stellar_arena_bets WHERE market_id=$1 ORDER BY created_at DESC LIMIT $2`, marketID, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -72,8 +73,9 @@ func (r *ArenaRepository) RecentBets(ctx context.Context, limit int) ([]ArenaBet
 	return out, nil
 }
 
-func (r *ArenaRepository) Counts(ctx context.Context) (players, bets int, err error) {
-	err = r.db.QueryRow(ctx, `SELECT (SELECT count(*) FROM stellar_arena_wallets), (SELECT count(*) FROM stellar_arena_bets)`).Scan(&players, &bets)
+// Counts returns the distinct players and the bets in one market.
+func (r *ArenaRepository) Counts(ctx context.Context, marketID string) (players, bets int, err error) {
+	err = r.db.QueryRow(ctx, `SELECT count(DISTINCT address), count(*) FROM stellar_arena_bets WHERE market_id=$1`, marketID).Scan(&players, &bets)
 	return
 }
 

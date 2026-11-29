@@ -29,7 +29,7 @@ func b64any(s string) ([]byte, error) {
 }
 
 type pendingMeta struct {
-	wallet, nickname, action string
+	wallet, nickname, action, market string
 	yes                      bool
 	amount                   float64
 }
@@ -120,7 +120,7 @@ func (h *StellarArenaHandler) PasskeyPrepare(c echo.Context) error {
 	ctx, cancel := context.WithTimeout(c.Request().Context(), 45*time.Second)
 	defer cancel()
 	marketID := h.market(c)
-	meta := pendingMeta{wallet: w.Address, nickname: w.Nickname, action: req.Action}
+	meta := pendingMeta{wallet: w.Address, nickname: w.Nickname, action: req.Action, market: marketID}
 	var call *stellar.PendingPasskeyCall
 	switch req.Action {
 	case "bet":
@@ -199,7 +199,7 @@ func (h *StellarArenaHandler) PasskeySubmit(c echo.Context) error {
 	if v, ok := passkeyMeta.LoadAndDelete(req.ID); ok {
 		m := v.(pendingMeta)
 		if m.action == "bet" {
-			_ = h.repo.SaveBet(ctx, repository.ArenaBet{Address: w.Address, Nickname: w.Nickname, Yes: m.yes, USDC: m.amount, TxHash: hash})
+			_ = h.repo.SaveBet(ctx, repository.ArenaBet{MarketID: m.market, Address: w.Address, Nickname: w.Nickname, Yes: m.yes, USDC: m.amount, TxHash: hash})
 			out["side"], out["amount"] = map[bool]string{true: "yes", false: "no"}[m.yes], m.amount
 		} else {
 			out["payout"] = math.Round((after-before)*100) / 100

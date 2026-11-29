@@ -187,7 +187,7 @@ func (h *StellarArenaHandler) Bet(c echo.Context) error {
 	if err != nil {
 		return respond.Err(c, http.StatusBadGateway, "STELLAR_ERROR", "bet did not go through: "+err.Error(), nil)
 	}
-	_ = h.repo.SaveBet(ctx, repository.ArenaBet{Address: w.Address, Nickname: w.Nickname, Yes: side == "yes", USDC: req.Amount, TxHash: hash})
+	_ = h.repo.SaveBet(ctx, repository.ArenaBet{MarketID: h.market(c), Address: w.Address, Nickname: w.Nickname, Yes: side == "yes", USDC: req.Amount, TxHash: hash})
 	h.invalidate()
 	newBal, _ := h.arena.USDCBalance(ctx, w.Address)
 	return respond.OK(c, map[string]any{"txHash": hash, "txUrl": explorerTx + hash, "usdc": newBal, "side": side, "amount": req.Amount})
@@ -257,8 +257,8 @@ func (h *StellarArenaHandler) State(c echo.Context) error {
 		}
 		return respond.Err(c, http.StatusBadGateway, "STELLAR_ERROR", err.Error(), nil)
 	}
-	players, bets, _ := h.repo.Counts(ctx)
-	recent, _ := h.repo.RecentBets(ctx, 12)
+	players, bets, _ := h.repo.Counts(ctx, marketID)
+	recent, _ := h.repo.RecentBets(ctx, marketID, 12)
 	feed := make([]map[string]any, 0, len(recent))
 	for _, b := range recent {
 		feed = append(feed, map[string]any{
