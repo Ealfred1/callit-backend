@@ -96,7 +96,7 @@ func (h *StellarArenaHandler) Join(c echo.Context) error {
 	defer cancel()
 
 	ip := clientIP(c)
-	if n, err := h.repo.RecentJoinsFromIP(ctx, ip, 10*time.Minute); err == nil && n >= 6 {
+	if n, err := h.repo.RecentJoinsFromIP(ctx, ip, 10*time.Minute); err == nil && n >= 80 {
 		return respond.Err(c, http.StatusTooManyRequests, "SLOW_DOWN", "too many new wallets from this network; try again in a few minutes", nil)
 	}
 	w, err := h.arena.NewWallet(ctx)

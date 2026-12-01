@@ -73,6 +73,7 @@ func (a *Arena) PasskeyAddress(pub65 []byte) (string, error) {
 }
 
 var sponsorSeq sync.Mutex // transactions with the sponsor as source share its sequence
+var adminSeq sync.Mutex   // transactions with the issuer as source share its sequence
 
 // DeployPasskeyWallet deploys the smart account for a passkey (idempotent)
 // and funds it with demo USDC. It returns the contract address and the
@@ -116,6 +117,8 @@ func (a *Arena) MintTo(ctx context.Context, to string, usdc float64) (string, er
 	if err != nil {
 		return "", err
 	}
+	adminSeq.Lock() // many people signing up at once must not reuse the issuer's sequence number
+	defer adminSeq.Unlock()
 	tx, err := a.invoke(ctx, a.admin, a.token, "transfer", []xdr.ScVal{from, dst, i128ScVal(ToUnits(usdc))})
 	if err != nil {
 		return "", err
